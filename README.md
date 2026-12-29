@@ -3,7 +3,7 @@
 <p align="center"><b>A live map of your project, right beside your Claude Code chat.</b></p>
 
 <p align="center">
-  <a href="https://getprojectmap.github.io/"><img src="https://getprojectmap.github.io/readme/hero.jpg" width="100%" alt="A Claude Code chat building a booking app. Beside it, the Project Map panel shows 3 of 5 stages done and about 8 minutes left."></a>
+  <a href="https://getprojectmap.github.io/"><img src="https://getprojectmap.github.io/readme/cover.png" width="100%" alt="Know where your project is. Beside the words, the panel for a booking app shows 3 of 5 stages done and about 5 minutes left."></a>
 </p>
 
 <p align="center">
