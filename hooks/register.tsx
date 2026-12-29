@@ -231,7 +231,7 @@ export const register: Register = on => {
         {stack.length ? section('part:stack', 'Built with', () => stack.map(p => (
           <Box flexDirection="row">
             <Box width={partW} flexShrink={0}><Text dimColor wrap="truncate">{p.part}</Text></Box>
-            <Box flexShrink={1}><Text wrap="wrap"><Text>{p.tech}</Text>{p.note ? <Text dimColor>{`  ${p.note}`}</Text> : ''}</Text></Box>
+            <Box flexShrink={1}><Text wrap="wrap">{p.tech}</Text></Box>
           </Box>
         ))) : null}
       </Box>

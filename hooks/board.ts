@@ -30,10 +30,10 @@ const drawing = (v: unknown): string[] => {
 export const toBoard = (b: any): Board | null => {
   const stages: Stage[] = list(b?.stages).filter((s: any) => text(s?.name)).map((s: any) => {
     const own = steps(s.steps)
-    return { name: text(s.name), state: stateOf(own, state(s.state)), note: text(s.note), pct: Math.min(100, num(s.pct ?? s.percent)), min: num(s.min ?? s.minutes), steps: own }
+    return { name: text(s.name), state: stateOf(own, state(s.state)), note: text(s.note), pct: Math.min(100, num(s.percent ?? s.pct)), min: num(s.minutes ?? s.min), steps: own }
   })
   if (!stages.length) return null
-  const stack: Part[] = list(b.stack).filter((p: any) => text(p?.part) && text(p?.tech)).map((p: any) => ({ part: text(p.part), tech: text(p.tech), note: text(p.note) }))
+  const stack: Part[] = list(b.stack).filter((p: any) => text(p?.part) && text(p?.tech)).map((p: any) => ({ part: text(p.part), tech: text(p.tech) }))
   const times: Times = {}
   for (const [k, t] of Object.entries(typeof b.times === 'object' && b.times ? b.times : {})) {
     const v = t as any

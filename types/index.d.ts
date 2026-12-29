@@ -1,7 +1,7 @@
 export type State = 'done' | 'now' | 'next' | 'you'
 export type Step = { name: string; state: State; note: string }
 export type Stage = Step & { pct: number; min: number; steps: Step[] }
-export type Part = { part: string; tech: string; note: string }
+export type Part = { part: string; tech: string }
 export type Times = Record<string, { start: number; end: number }>
 export type Board = {
   title: string

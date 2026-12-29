@@ -11,7 +11,7 @@ const DATA = { title: 'Booking app', stages: [
 const MAP = { ...DATA, goal: 'A film for the website',
   flow: [{ name: 'Plan', state: 'done' }, { name: 'Build', state: 'now' }, { name: 'Release', state: 'next' }],
   architecture: 'Hotkey ──► Mic\n             │\n             ▼\n           Paste',
-  stack: [{ part: 'Desktop app', tech: 'Rust', note: 'small and fast' }] }
+  stack: [{ part: 'Desktop app', tech: 'Rust' }] }
 const PANE = (surface = 'terminal') => ({
   plugin: 'project-map', component: 'Pane', requestId: 'project-map', surface,
   props: { title: 'Project map', isFocused: false, bodyColumns: 50, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
@@ -286,4 +286,11 @@ test('the panel asks for the narrow width of a list, and wide letters count as t
   await show($, DATA)
   expect(w.opens[0].columns).toBe(44)
   expect([cells('Plan'), cells('計画'), cells('🚀 Go')]).toEqual([4, 4, 5])
+})
+
+test('a script may write percent and minutes into the file, by the names the README gives', () => {
+  const file = JSON.parse(JSON.stringify(parse(JSON.stringify({ title: 'Film', stages: [{ name: 'Draw', state: 'now', min: 9 }] }))))
+  file.stages[0].percent = 40
+  file.stages[0].minutes = 5
+  expect(parse(JSON.stringify(file))!.stages[0]).toMatchObject({ pct: 40, min: 5 })
 })
