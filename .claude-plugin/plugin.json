@@ -1,0 +1,11 @@
+{
+  "name": "project-map",
+  "version": "1.0.0",
+  "description": "A live map of your project beside the chat: what Claude is doing now, what is next, how long is left, how it all works and what it is built with.",
+  "author": { "name": "Utkarsh Tiwari", "url": "https://github.com/utkarshalpha" },
+  "homepage": "https://getprojectmap.github.io/",
+  "repository": "https://github.com/utkarshalpha/project-map",
+  "license": "MIT",
+  "keywords": ["progress", "panel", "plan", "architecture", "project"],
+  "types": "./types/index.d.ts"
+}

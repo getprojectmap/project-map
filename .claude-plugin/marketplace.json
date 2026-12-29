@@ -1,0 +1,8 @@
+{
+  "name": "project-map",
+  "description": "Project Map: a live map of your project beside the Claude Code chat",
+  "owner": { "name": "Utkarsh Tiwari" },
+  "plugins": [
+    { "name": "project-map", "source": "./", "description": "A live map of your project beside the chat" }
+  ]
+}
