@@ -1,10 +1,15 @@
 {
   "name": "project-map",
-  "version": "1.0.1",
+  "displayName": "Project Map",
+  "version": "1.0.2",
   "description": "A live map of your project beside the chat: what Claude is doing now, what is next, how long is left, how it all works and what it is built with.",
   "author": { "name": "Utkarsh Tiwari", "url": "https://github.com/utkarshalpha" },
   "homepage": "https://getprojectmap.github.io/",
   "repository": "https://github.com/getprojectmap/project-map",
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/getprojectmap/project-map#readme",
+  "supportUrl": "https://github.com/getprojectmap/project-map/issues",
+  "privacyPolicyUrl": "https://github.com/getprojectmap/project-map#privacy-and-cost",
   "license": "MIT",
   "keywords": ["progress", "panel", "plan", "architecture", "project"],
   "types": "./types/index.d.ts"

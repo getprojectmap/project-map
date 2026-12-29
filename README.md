@@ -48,10 +48,18 @@ In Claude Code, type:
 
 Press `y` to add it, then choose where to install it. You need no account, no key and no other plugin.
 
-Then ask for something with a few steps, such as:
+Then ask for something with a few steps. Three to try:
 
 ```
 Build me a small booking page for a hair salon, then test it.
+```
+
+```
+Find out why my tests fail, fix them, and run them all again.
+```
+
+```
+Plan a move from JavaScript to TypeScript. Show me the plan before you start.
 ```
 
 ## Use
@@ -78,8 +86,11 @@ The clock stops while Claude waits for you, so your lunch break is not counted. 
 
 ## Privacy and cost
 
-- The plugin makes no internet calls and never touches your project's files. It keeps one small file, the map, in the session's temporary folder.
+- The plugin makes no internet calls and never touches your project's files. It keeps one small file, the map, in the session's temporary folder on your computer.
+- It gives Claude one tool, which draws the map, with a note on when to use it. It adds the `/map` command and starts no other programs.
 - It uses a little of your Claude plan: a few hundred characters for the first plan, then about ten words for each step.
+
+Questions or problems? [Open an issue](https://github.com/getprojectmap/project-map/issues).
 
 ## More
 
