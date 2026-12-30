@@ -1,14 +1,17 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Board, State } from '../types'
-import { carry, cells, headline, MARK, minutesLeft, move, parse, pause, resume, rowsOf, shortLine, toBoard } from './board'
+import type { Board, Hint, State } from '../types'
+import { carry, cells, chatOf, headline, isFresh, isNewWork, MARK, minutesLeft, move, newest, parse, pause, resume, rowsOf, shortLine, toBoard, write } from './board'
 
 const board = atom({ plugin: 'project-map', key: 'tree' } as const, null)
 const minute = atom({ plugin: 'project-map', key: 'minute' } as const, 0)
 const open = atom({ plugin: 'project-map', key: 'open' } as const, {})
-// closed by the person: it stays closed until they type /map
+// closed by the person: it stays closed for this work, in this chat
 const closed = atom({ plugin: 'project-map', key: 'closed' } as const, false)
+const hint = atom({ plugin: 'project-map', key: 'hint' } as const, 'new' as Hint)
+// whether Claude knows of the map in this conversation: from its first message on, or by the note
+const told = atom({ plugin: 'project-map', key: 'told' } as const, false)
 
 const ID = 'project-map'
 // see-through: the panel stands on the chat's own background, not on a grey of its own
@@ -18,17 +21,26 @@ const WIDEST = 48
 // Claude's own colours: orange for what runs, green for done, blue for what waits on you
 const COLOR: Record<State, string | undefined> = { now: 'claude', done: 'success', you: 'permission', next: undefined }
 
+/** What an empty map says. It suggests no work: that is the person's to say. */
+const START: Record<Hint, { head: string; text: string }> = {
+  new: { head: 'Nothing planned yet', text: 'Tell Claude what you want to do, in your own words. When it takes a few steps, they show up here and move by themselves.' },
+  talk: { head: 'Ready for this chat', text: 'Just carry on. With your next message Claude puts the work of this chat here: what is done, what runs now and what comes next.' },
+}
+/** Goes to Claude beside the person's next message, once, where the map joins a chat that is under way. */
+const NOTE = `The Project map, a panel beside this chat, has just been added to this conversation and is still empty. If the work in this chat takes 2 or more steps, first call mcp__project-map__show with the whole plan: what is already finished as done, what you do now, and what comes next. Then answer the message. If this chat has no such work, answer as usual and leave the map alone.`
+
 const STEP = { type: 'object', required: ['name', 'state'], properties: { name: { type: 'string' }, state: { enum: ['done', 'now', 'next', 'you'] }, note: { type: 'string', description: 'A few plain words, such as "34 of 84"' } } }
+const SHOW = 'mcp__project-map__show'
 const TOOL = {
   name: 'show',
   title: 'Project map',
   isDeferred: false,
   description: `Fills the Project map, the panel beside the chat (/map) where the person follows the work: what is being built, how far it is, each stage with its steps, and below that the life cycle, how it works and what it is built with.
-Call it before you start any build, fix or plan with 2 or more steps, and each time a step starts or ends. Skip it for short answers.
+Call it before you start any build, fix or plan with 2 or more steps, and each time a step starts or ends. Skip it for short answers. When the person asks to see the work on the map, send the whole plan, with what is already finished as done.
 Start: send title, goal and stages. Keep it as short as a road sign: stages are one word each, such as Plan, Design, Build, Test, Launch, and steps are 2 to 5 words, such as "Cancel a visit". 3 to 6 stages with 2 to 4 steps each, and honest minutes for every stage. Exactly one step is "now"; "you" is for what waits for the person's yes or action.
 For anything with parts, such as an app, a website, a tool or a script with a page, also send flow, architecture and stack in that first call, so the person sees the whole project. Leave them out for a small fix or a one-off job.
 Move on: send step alone, the name of the step that starts now; the one before it is ticked off. With state "done" it ends that step, with "you" it waits for the person. Send stages again only when the plan itself changes; what you leave out is kept.
-Write so anyone walking past understands: plain everyday words, never command, file or test names. The map measures the time by itself and stops the clock while you wait for the person. An empty stages list takes it away.
+Write so anyone walking past understands: plain everyday words, never command, file or test names. The map measures the time by itself and stops the clock while you wait for the person. An empty stages list clears it.
 A long background script can move the map too: it edits the JSON file this tool answers with (percent, minutes and note on a stage; state and note on a step), and the map follows within 2 seconds.`,
   inputSchema: {
     type: 'object',
@@ -47,100 +59,224 @@ A long background script can move the map too: it edits the JSON file this tool 
   },
 } as const
 
-/** Keeps the map, in its file and on screen; answers what the file now holds. */
-async function keep($: EngineInterface, path: string, b: Board | null) {
-  const raw = b ? JSON.stringify(b) : ''
+const MONTH = 30 * 24 * 60 * 60_000
+
+/** Keeps the map in four places: on screen and with the conversation, which brings it back when the chat is reopened;
+ *  in the plugin's own store, for the steps a crash cuts off before the conversation has saved them;
+ *  and in the file a script may edit. Answers what the file now holds. */
+async function keep($: EngineInterface, path: string, chat: string, b: Board | null) {
+  const next = b && { ...b, at: await $.clock.now() }
+  const raw = write(next, chat)
   if (path) await $.fs.write(path, raw)
-  await update($, board, () => b)
+  await update($, board, () => next, { lasts: 'transcript' })
+  await back($, chat, next)
   return raw
 }
 
+/** The copy in the store. The map goes on without it: another window may hold the store. */
+async function back($: EngineInterface, chat: string, b: Board | null) {
+  try {
+    if (b) await $.store.set(`chat:${chat}`, b)
+    else await $.store.delete(`chat:${chat}`)
+  } catch { /* the conversation still has it */ }
+}
+
+const stored = async ($: EngineInterface, key: string): Promise<unknown> => $.store.get(key).catch(() => undefined)
+
+/** Throws away the copies of chats that nobody opened for a month. */
+async function tidy($: EngineInterface, now: number) {
+  for (const key of await $.store.keys().catch(() => [])) {
+    if (key.startsWith('chat:') && now - (toBoard(await stored($, key))?.at ?? 0) > MONTH) await $.store.delete(key).catch(() => undefined)
+  }
+}
+
+const paneOf = async ($: EngineInterface) => (await $.ui.panes()).find(p => p.id === ID)
+
+/** What this conversation says of itself: whether Claude has answered in it, and the calls that moved its map. */
+async function past($: EngineInterface) {
+  const rows = await $.session.messages().catch(() => [])
+  const said = (Array.isArray(rows) ? rows : []).filter(m => m.role === 'assistant')
+  return { isTalk: said.length > 0, calls: new Set(said.flatMap(m => m.toolUses ?? []).filter(t => t.tool === SHOW).map(t => t.tool_use_id)) }
+}
+
+/** The copies of this chat's map in the store. A chat that is sent to the background (the left arrow) or branched goes on
+ *  under another id, and what it kept may miss the turn it was cut off in: its copy is the one whose last call is in it. */
+async function copies($: EngineInterface, chat: string, calls: Set<string>) {
+  const out = [toBoard(await stored($, `chat:${chat}`))]
+  if (calls.size) for (const key of await $.store.keys().catch(() => [])) {
+    const b = key.startsWith('chat:') ? toBoard(await stored($, key)) : null
+    if (b?.call && calls.has(b.call)) out.push(b)
+  }
+  return out
+}
+
+/** The person closes the panel. One closed while it is empty is not wanted empty: from then on it waits for work, in every chat. */
+async function shut($: EngineInterface) {
+  await update($, closed, () => true)
+  if (!(await read($, board))) await $.store.set('quiet', true).catch(() => undefined)
+}
+
 export const register: Register = on => {
-  let seen = '', path = '', isUp = false, said: string | undefined
+  // the file as it was last read or written, and the map as this module last left it
+  let seen = '', last = '', path = '', chat: string | undefined, said: string | undefined
   // what the session does, and when a script last moved the map: a render in the background is work too
   let isWaiting = false, movedAt = 0
+  // whether this chat was told where the map is, in a window too narrow for it
+  let isTold = false
+  // one hand on the map at a time: a look that began before a step moved would put the old step back
+  let turn: Promise<unknown> = Promise.resolve(), isLooking = false
+  const alone = <T,>(work: () => Promise<T>): Promise<T> => {
+    const mine = turn.then(work)
+    turn = mine.catch(() => undefined)
+    return mine
+  }
+  let look = async () => {}
   const SCRIPT = 180_000
 
   on('session.start', async ($, e, next) => {
-    const dir = (await $.session.info()).scratchpadDir
-    if (dir) path = `${dir.replace(/\\/g, '/')}/board.json`
     await $.tool.register(TOOL)
     await $.command.register({ name: 'map', description: 'Show or hide the project map' })
-    const look = async () => {
-      const now = await $.clock.now()
+
+    look = () => alone(async () => {
+      const now = await $.clock.now(), info = await $.session.info(), id = await $.session.id()
+      const isFirst = chat === undefined, isNewChat = chat !== id
+      path = info.scratchpadDir ? `${info.scratchpadDir.replace(/\\/g, '/')}/board.json` : ''
+      chat = id
       const raw = path ? await $.fs.read(path).catch(() => '') : seen
-      if (raw !== seen) {
-        const from = parse(raw), prev = await read($, board)
-        const b = from && resume(from, now)
-        if (from && prev) movedAt = now
-        // a file caught half written is read again on the next look
-        if (b || raw === '') {
-          seen = raw
-          // a script that corrected the minutes moves the clock too
-          const until = b && prev && minutesLeft(b) !== minutesLeft(prev) ? now + minutesLeft(b) * 60_000 : b?.until ?? 0
-          await update($, board, () => b && { ...b, until })
-        }
-      }
       const held = await read($, board)
-      if (held && isWaiting && !held.rest && now - movedAt > SCRIPT) seen = await keep($, path, pause(held, now))
+
+      if (isNewChat) {
+        // a chat begins, is reopened, or takes another one's place (/clear and /resume raise no session.start)
+        if (isFirst) isWaiting = info.state?.status !== 'busy'
+        movedAt = 0
+        isTold = false
+        const isOwn = chatOf(raw) === id || (isFirst && !chatOf(raw))
+        const { isTalk, calls } = await past($)
+        const found = newest(held, ...(await copies($, id, calls)), isOwn ? parse(raw) : null)
+        // the time the chat was closed is not work: the clock stopped when the map last changed. Where Claude is at work, it runs
+        if (found) {
+          const still = pause(found, found.at || now)
+          seen = last = await keep($, path, id, isWaiting ? still : resume(still, now))
+        }
+        else {
+          // nothing is written over the conversation: what it kept may still be on its way
+          if (path && raw) await $.fs.write(path, '')
+          seen = last = ''
+        }
+        const isLate = !found && isTalk && !(await read($, told))
+        await update($, hint, () => (isLate ? 'talk' : 'new'))
+        const isQuiet = !found && (await stored($, 'quiet')) === true
+        if (!isFirst || isQuiet) await update($, closed, () => isQuiet)
+        // a panel an earlier version left open is opened anew, to take this one's title and background
+        if (isQuiet) void $.ui.close({ id: ID })
+        else if ((await paneOf($)) || !(await read($, closed))) void $.ui.open(PANE)
+        if (isFirst) void tidy($, now)
+      } else if (raw !== seen) {
+        const from = parse(raw), b = from && resume(from, now)
+        // a file caught half written is read again on the next look
+        if (b) {
+          if (held) movedAt = now
+          // a script that corrected the minutes moves the clock too
+          const until = held && minutesLeft(b) !== minutesLeft(held) ? now + minutesLeft(b) * 60_000 : b.until
+          const moved = { ...b, until, at: now }
+          await update($, board, () => moved, { lasts: 'transcript' })
+          await back($, id, moved)
+          seen = raw
+          last = write(moved, id)
+        } else if (!raw && held) {
+          // the temporary folder was cleaned up: the map is still here
+          seen = write(held, id)
+          await $.fs.write(path, seen)
+        }
+      } else if (write(held, id) !== last) {
+        // the conversation went back, or brought its map a moment late
+        seen = last = await keep($, path, id, held)
+      }
+
+      const b = await read($, board)
+      if (b && isWaiting && !b.rest && now - movedAt > SCRIPT) seen = last = await keep($, path, id, pause(b, now))
       const m = Math.floor(now / 60_000)
       if (m !== (await read($, minute))) await update($, minute, () => m)
 
       // while the panel is out of sight (a narrow window, or another tab in front) one line under the prompt stands in for it
-      const b = await read($, board)
-      const isWanted = b !== null && isUp && !(await read($, closed))
-      const isSeen = isWanted && (await $.ui.panes()).some(p => p.id === ID && p.isShown)
-      const line = isWanted && !isSeen ? shortLine(b) || undefined : undefined
+      const pane = await paneOf($), isWanted = !isNewChat && !(await read($, closed))
+      const line = isWanted && b && !pane?.isShown ? shortLine(b) || undefined : undefined
       if (line !== said) { said = line; $.ui.status(line) }
-    }
+      // an empty map is not worth a line that stays: it is said once
+      if (e.isInteractive && isWanted && !b && pane && !pane.isPlaced && !isTold) { isTold = true; $.ui.toast('Project Map is on. Type /map to see it.', { timeoutMs: 8000 }) }
+    })
     await look()
-    const b = await read($, board)
-    // a panel an earlier version left open is opened anew, to take this one's title and background;
-    // work that was under way before a restart is shown again
-    const isLeft = (await $.ui.panes()).some(p => p.id === ID)
-    if (isLeft || (b?.stages.some(s => s.state !== 'done') && !(await read($, closed)))) { isUp = true; void $.ui.open(PANE) }
-    $.clock.every(2000, look)
+    $.clock.every(2000, async () => {
+      if (isLooking) return
+      isLooking = true
+      await look().finally(() => { isLooking = false })
+    })
     return next(e)
   })
 
   // the clock runs while Claude works and stands still while it waits for the person
   on('session.state', async ($, e, next) => {
     isWaiting = e.status !== 'busy'
-    const b = await read($, board), now = await $.clock.now()
-    if (b && (isWaiting ? !b.rest && now - movedAt > SCRIPT : b.rest)) seen = await keep($, path, isWaiting ? pause(b, now) : resume(b, now))
+    await alone(async () => {
+      const b = await read($, board), now = await $.clock.now()
+      if (b && chat !== undefined && (isWaiting ? !b.rest && now - movedAt > SCRIPT : b.rest)) seen = last = await keep($, path, chat, isWaiting ? pause(b, now) : resume(b, now))
+    })
     return next(e)
   })
 
-  on('tool.run', { tool: 'mcp__project-map__show' }, async ($, e) => {
-    const now = await $.clock.now()
-    const held = await read($, board), prev = held && resume(held, now)
-    let b: Board | null
-    if (!e.stages) {
-      if (!e.step) return { result: 'Send stages to start a map, or step to move one.' }
-      if (!prev) return { result: 'There is no map yet: send title and stages first.' }
-      b = move(prev, String(e.step), (e.state ?? 'now') as State, String(e.note ?? ''), e.minutes as number | undefined)
-      if (!b) return { result: `No step has that name. The steps: ${prev.stages.flatMap(s => (s.steps.length ? s.steps : [s]).map(x => x.name)).join(' | ')}` }
-    } else b = toBoard({ ...e, title: e.title || prev?.title })
-    const next: Board | null = b && { ...carry(prev, b, now), rest: 0 }
-    // a plain step keeps the clock it had; a new plan, new minutes or a finished stage sets it
-    if (next) next.until = prev?.until && !e.stages && !e.minutes && minutesLeft(next) === minutesLeft(prev) ? prev.until : minutesLeft(next) ? now + minutesLeft(next) * 60_000 : 0
-    seen = await keep($, path, next)
-    if (!next) { isUp = false; void $.ui.close({ id: ID }); return { result: 'The map is gone.' } }
-    if (!isUp && !(await read($, closed))) { isUp = true; void $.ui.open(PANE) }
-    return { result: e.stages ? `The map is up. Its file: ${path}` : 'Moved.' }
+  // a map that joins a chat under way is filled with the person's next message, whatever it says: a note goes with it, once
+  on('prompt.submit', async ($, e, next) => {
+    // a slash command, or a text of the engine's own, is not that message
+    if (e.command || e.isMeta) return next(e)
+    const isWanted = (await read($, hint)) === 'talk' && !(await read($, board)) && !(await read($, closed)) && (await $.session.surfaces()).length > 0
+    const done = await next(isWanted ? { ...e, context: [...(e.context ?? []), NOTE] } : e)
+    if (done.drop === undefined && (isWanted || (await read($, hint)) === 'new')) {
+      if (isWanted) await update($, hint, () => 'new' as const)
+      if (!(await read($, told))) await update($, told, () => true, { lasts: 'transcript' })
+    }
+    return done
   })
 
-  // closed by the person, it stays closed until they type /map
+  on('tool.run', { tool: SHOW }, async ($, e) => {
+    // a chat that was just cleared or reopened: its own map first
+    if ((await $.session.id()) !== chat) await look()
+    return alone(async () => {
+      // whoever moves the map is at work
+      isWaiting = false
+      const now = await $.clock.now()
+      const held = await read($, board), prev = held && resume(held, now)
+      let b: Board | null
+      if (!e.stages) {
+        if (!e.step) return { result: 'Send stages to start a map, or step to move one.' }
+        if (!prev) return { result: 'There is no map yet: send title and stages first.' }
+        b = move(prev, String(e.step), (e.state ?? 'now') as State, String(e.note ?? ''), e.minutes as number | undefined)
+        if (!b) return { result: `No step has that name. The steps: ${prev.stages.flatMap(s => (s.steps.length ? s.steps : [s]).map(x => x.name)).join(' | ')}` }
+      } else b = toBoard({ ...e, title: e.title || prev?.title })
+      const next: Board | null = b && { ...carry(isFresh(prev, b) ? null : prev, b, now), rest: 0, call: e.tool_use_id }
+      // a plain step keeps the clock it had; a new plan, new minutes or a finished stage sets it
+      if (next) next.until = prev?.until && !e.stages && !e.minutes && minutesLeft(next) === minutesLeft(prev) ? prev.until : minutesLeft(next) ? now + minutesLeft(next) * 60_000 : 0
+      seen = last = await keep($, path, chat ?? '', next)
+      if (!next) return { result: 'The map is empty again.' }
+      // closed by the person, it stays closed for that work: other work opens it again
+      if (e.stages && isNewWork(prev, next)) await update($, closed, () => false)
+      if (!(await read($, closed)) && !(await paneOf($))) void $.ui.open(PANE)
+      return { result: !e.stages ? 'Moved.' : path ? `The map is up. Its file: ${path}` : 'The map is up.' }
+    })
+  })
+
   on('ui.close', async ($, e, next) => {
-    if (e.id === ID && e.origin.kind === 'person') await update($, closed, () => true)
+    if (e.id === ID && e.origin.kind === 'person') await shut($)
     return next(e)
   })
 
   on('command.run', { command: 'map' }, async $ => {
-    const isShown = (await $.ui.panes()).some(p => p.id === ID && p.isShown)
-    await update($, closed, () => isShown)
-    isUp = !isShown
-    if (isShown) { await $.ui.close({ id: ID }); return { text: 'Map closed. Type /map to bring it back.' } }
+    if ((await paneOf($))?.isShown) {
+      await shut($)
+      await $.ui.close({ id: ID })
+      return { text: `Map closed. It comes back ${(await read($, board)) ? 'with new work' : 'when there is work to show'}, or when you type /map.` }
+    }
+    await update($, closed, () => false)
+    await $.store.delete('quiet').catch(() => undefined)
     // `focus` is what brings it in front of another tab, such as Files; a plain open of an open panel only renames it
     await $.ui.open({ ...PANE, focus: true })
     return { text: 'Map opened. Press Esc to go back to typing.' }
@@ -154,7 +290,19 @@ export const register: Register = on => {
     const isText = e.surface === 'terminal'
     const room = Math.max(20, isText ? Math.min(WIDEST, e.props.bodyColumns - 2) : e.props.bodyColumns - 2)
 
-    if (!b) return <Box paddingX={1}><Text dimColor wrap="wrap">Nothing on the map yet. Ask Claude to build, fix or plan something with a few steps, and it draws itself here.</Text></Box>
+    if (!b) {
+      const { head, text } = START[await read($, hint)]
+      return (
+        <Box flexDirection="column" gap={1} paddingX={1} width={isText ? room + 2 : undefined}>
+          <Box flexDirection="column">
+            <Text color="claude" bold wrap="truncate">✻ Project map</Text>
+            <Text bold wrap="wrap">{head}</Text>
+          </Box>
+          <Text dimColor wrap="wrap">{text}</Text>
+          <Text dimColor wrap="wrap">/map hides this panel.</Text>
+        </Box>
+      )
+    }
 
     const flip = (key: string, was: boolean) => () => update($, open, o => ({ ...o, [key]: !was }))
     const { part, text } = headline(b, now)

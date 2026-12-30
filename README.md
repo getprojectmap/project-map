@@ -21,7 +21,7 @@ When Claude builds something for you, the chat fills with hundreds of lines and 
 - **How long is left?** A clock that counts down, and shows how long each stage took.
 - **How does it all fit together?** The life cycle, a drawing of the parts, and what each part is built with.
 
-It opens by itself when Claude has a plan. It is free and open source.
+It is there from the start of every chat and fills in when Claude has a plan. Close the chat, or lose it to a crash, and it comes back where you stopped. It is free and open source.
 
 ## The real panel
 
@@ -48,7 +48,9 @@ In Claude Code, type:
 
 Press `y` to add it, then choose where to install it. You need no account, no key and no other plugin.
 
-Then ask for something with a few steps. Three to try:
+The panel opens at once. If you added it in the middle of a chat, type `/reload-plugins` and carry on: with your next message, whatever it says, Claude puts the work of that chat on the map.
+
+In a new chat, tell Claude what you want to do, in your own words. When it takes a few steps, they show up in the panel. If you only want to try it, three to copy:
 
 ```
 Build me a small booking page for a hair salon, then test it.
@@ -67,6 +69,10 @@ Plan a move from JavaScript to TypeScript. Show me the plan before you start.
 | You do | What happens |
 | --- | --- |
 | Type `/map` | Shows or hides the panel |
+| Close the panel during work | It stays closed for that work, and opens again when new work starts |
+| Close the panel while it is empty | It stays away from new chats until there is work to show. `/map` undoes that |
+| Reopen a chat, also after a crash | The map is back at the same step. The time in between is not counted |
+| Press `←` to leave a chat in the background, then open it again | The map is there, and it kept moving while you were away |
 | Click a stage | Opens or folds its steps |
 | Click a heading | Folds that part |
 | Press `Esc` | Takes you back to typing |
@@ -86,8 +92,9 @@ The clock stops while Claude waits for you, so your lunch break is not counted. 
 
 ## Privacy and cost
 
-- The plugin makes no internet calls and never touches your project's files. It keeps one small file, the map, in the session's temporary folder on your computer.
+- The plugin makes no internet calls and never touches your project's files. The map stays on your computer: in the chat's own history, in the plugin's own data, where a copy is thrown away after a month without use, and as a small file in the chat's temporary folder, if there is one.
 - It gives Claude one tool, which draws the map, with a note on when to use it. It adds the `/map` command and starts no other programs.
+- When it joins a chat that is already under way, it adds one short note for Claude to your next message, once: put the work of this chat on the map, if there is any. You do not see the note in the chat.
 - It uses a little of your Claude plan: a few hundred characters for the first plan, then about ten words for each step.
 
 Questions or problems? [Open an issue](https://github.com/getprojectmap/project-map/issues).
@@ -111,9 +118,9 @@ Questions or problems? [Open an issue](https://github.com/getprojectmap/project-
 
 | What you see | What to do |
 | --- | --- |
-| The panel does not open | Type `/map`. It opens by itself only for work with two or more steps |
+| The panel does not open | Type `/map`. If you once closed it while it was empty, it waits for work with two or more steps |
 | `/map` is not known | Type `/reload-plugins`, or start Claude Code again |
-| One line under the prompt instead of a panel | The window is narrow. Make it wider, or type `/map` |
+| A short message or one line instead of a panel | The window is narrow. Make it wider, or type `/map` |
 | The time left looks wrong | It is a guess. Tell Claude, and it can correct it |
 
 Tested in the terminal on Windows with Claude Code 2.1.358. It has not been tried on a Mac, on Linux or in the desktop app yet. If it looks wrong there, please [open an issue](https://github.com/getprojectmap/project-map/issues) with a picture.
@@ -123,7 +130,7 @@ Tested in the terminal on Windows with Claude Code 2.1.358. It has not been trie
 <details>
 <summary><b>Move the map from your own script</b></summary>
 
-A long render or download can move the map while Claude waits. Claude knows where the map's file is, so ask it for a script that does this:
+A long render or download can move the map while Claude waits. Claude knows where the map's file is, so ask it for a script that does this. It needs a chat that has a temporary folder, and most do:
 
 ```python
 import json

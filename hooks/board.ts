@@ -5,6 +5,7 @@ const text = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').tri
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
 const state = (v: unknown): State => (STATES.includes(v as State) ? (v as State) : 'next')
 const list = (v: unknown): any[] => (Array.isArray(v) ? v : [])
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
 /** A stage with steps is where its steps are. */
 const stateOf = (steps: Step[], own: State): State => {
@@ -39,13 +40,32 @@ export const toBoard = (b: any): Board | null => {
     const v = t as any
     if (num(v?.start)) times[k] = { start: num(v.start), end: num(v.end) }
   }
-  return { title: text(b.title) || 'Project map', until: num(b.until), stages, goal: text(b.goal), flow: steps(b.flow), arch: drawing(b.arch ?? b.architecture), stack, times, rest: num(b.rest) }
+  return { title: text(b.title) || 'Project map', until: num(b.until), stages, goal: text(b.goal), flow: steps(b.flow), arch: drawing(b.arch ?? b.architecture), stack, times, rest: num(b.rest), at: num(b.at), call: text(b.call) }
 }
 
 /** What the file says, or null when it is missing, half written or empty. */
 export const parse = (raw: string) => {
   try { return toBoard(JSON.parse(raw)) } catch { return null }
 }
+
+/** The map as its file holds it: with the chat it belongs to, since chats can share a folder. */
+export const write = (b: Board | null, chat: string) => (b ? JSON.stringify({ ...b, chat }) : '')
+
+/** The chat a file was written for; empty when it does not say, as before 1.1. */
+export const chatOf = (raw: string): string => {
+  try { return text(JSON.parse(raw)?.chat) } catch { return '' }
+}
+
+/** Of the copies of one map, the one that changed last. */
+export const newest = (...copies: (Board | null)[]) => copies.reduce((a, b) => (b && (!a || (b.at ?? 0) > (a.at ?? 0)) ? b : a), null)
+
+const isDone = (b: Board) => b.stages.every(s => s.state === 'done')
+
+/** Whether this plan is other work than the last one, not the same work moved on. */
+export const isNewWork = (prev: Board | null, b: Board) => !isDone(b) && (!prev || isDone(prev) || !same(prev.title, b.title))
+
+/** Whether nothing of the last plan belongs to this one: that work was finished, and this has another name. */
+export const isFresh = (prev: Board | null, b: Board) => !prev || (isDone(prev) && !same(prev.title, b.title))
 
 /** A new map keeps what the last one knew: when each stage started and ended, and the parts
  *  this call leaves out. */
@@ -71,7 +91,7 @@ export const carry = (prev: Board | null, b: Board, now: number): Board => {
 export const minutesLeft = (b: Board) => b.stages.reduce((n, s) => n + (s.state === 'now' || s.state === 'next' ? s.min : 0), 0)
 
 /** The clock stops: Claude waits for the person. */
-export const pause = (b: Board, now: number): Board => (b.rest || b.stages.every(s => s.state === 'done') ? b : { ...b, rest: now })
+export const pause = (b: Board, now: number): Board => (b.rest || isDone(b) ? b : { ...b, rest: now })
 
 /** The clock goes on, as if the wait had not been: the end and what is under way move by its length. */
 export const resume = (b: Board, now: number): Board => {
@@ -81,8 +101,6 @@ export const resume = (b: Board, now: number): Board => {
   for (const [k, t] of Object.entries(b.times ?? {})) times[k] = t.end ? t : { start: t.start + gap, end: 0 }
   return { ...b, rest: 0, until: b.until ? b.until + gap : 0, times }
 }
-
-const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
 /** One step moves and the rest of the plan stays: what ran before it is done. Null when no step has that name. */
 export const move = (b: Board, name: string, to: State, note: string, minutes?: number): Board | null => {

@@ -19,10 +19,16 @@ export type Board = {
   times?: Times
   /** When the work stopped to wait for the person, in ms; 0 while it runs. */
   rest?: number
+  /** When the map last changed, in ms: of two copies the newer one is the true one. */
+  at?: number
+  /** The call of Claude's that last moved it: it stands in the conversation, so a chat that goes on under another id finds its map. */
+  call?: string
 }
+/** What an empty map says: that it waits for work, or that it takes in a chat that is under way. */
+export type Hint = 'new' | 'talk'
 
 declare module 'claude-code' {
   interface PluginState {
-    'project-map': { tree: Board | null; minute: number; open: Record<string, boolean>; closed: boolean }
+    'project-map': { tree: Board | null; minute: number; open: Record<string, boolean>; closed: boolean; hint: Hint; told: boolean }
   }
 }
