@@ -71,6 +71,7 @@ Plan a move from JavaScript to TypeScript. Show me the plan before you start.
 | Type `/map` | Shows or hides the panel |
 | Close the panel during work | It stays closed for that work, and opens again when new work starts |
 | Close the panel while it is empty | It stays away from new chats until there is work to show. `/map` undoes that |
+| Ask for something more, also for later | It gets a step of its own on the map at once. What is for later waits under `Later` |
 | Reopen a chat, also after a crash | The map is back at the same step. The time in between is not counted |
 | Press `←` to leave a chat in the background, then open it again | The map is there, and it kept moving while you were away |
 | Click a stage | Opens or folds its steps |
@@ -87,6 +88,8 @@ Some numbers are measured and some are guesses:
 | `about 19 min left` | **A guess.** Claude's estimate for each open stage, added up and counted down |
 | `3 of 5 done` | **Reported.** A stage is done when Claude says it is done |
 | `Run the tests · 3 min` | **Seen.** The line under the running step. The panel sees by itself what Claude does, so the line is right even when Claude forgets the map |
+| `In the background · 6 min` | **Seen.** A job Claude left running, such as a long build, from its start to its end. Its step stays open while Claude goes on with the next one. A helper you start yourself, with `/fork` or with `f` after a `/btw` question, shows the same way |
+| A step that changes when Claude stops | **Checked.** When Claude stops and the map may be behind, the panel asks Claude once, out of sight, and puts the steps right |
 | The bar | **Worked out.** Every stage counts the same, and a running stage counts its finished steps |
 
 The clock stops while Claude waits for you, so your lunch break is not counted. It goes on while a job that Claude started runs in the background, such as a long build. The panel shows how far the plan is. It does not check whether the work is good.
@@ -96,9 +99,10 @@ The clock stops while Claude waits for you, so your lunch break is not counted. 
 - The plugin makes no internet calls and never touches your project's files. The map stays on your computer: in the chat's own history, in the plugin's own data, where a copy is thrown away after a month without use, and as a small file in the chat's temporary folder, if there is one.
 - It gives Claude one tool, which draws the map, with a note on when to use it. It adds the `/map` command and starts no other programs.
 - When it joins a chat that is already under way, it adds one short note for Claude to your next message, once: put the work of this chat on the map, if there is any. You do not see the note in the chat.
-- When Claude has worked for eight minutes without moving the map, or when your message or the end of a background job may have settled the step on it, the plugin adds one line for Claude: move the map if that step is over. You do not see that line in the chat either.
+- While a map is up, it adds one line for Claude to each of your messages: put new work on the map before you start on it. When Claude has worked for five minutes without moving the map, or when your message or the end of a background job may have settled the step on it, it adds one more: move the map if that step is over. You do not see these lines in the chat either.
+- When Claude stops and the map may be behind, the plugin asks Claude one question beside the chat: is the map right? The answer puts the steps right. Neither the question nor the answer shows in the chat, and nothing leaves your computer but that one request to Claude, the same way as your own messages. It is asked at most once per stop, and only when the map may be behind: Claude changed something or you wrote since the map last moved, or a step still shows as running. It is never asked while the panel is closed: `/map` turns it off with the panel.
 - To show what Claude does this minute, it reads the short description that Claude gives each of its actions, such as "Run the tests". It shows it, and does not keep it.
-- It uses a little of your Claude plan: a few hundred characters for the first plan, then about ten words for each step.
+- It uses a little of your Claude plan: a few hundred characters for the first plan, then about ten words for each step. The question when Claude stops reads the chat once more, at the low price of what Claude Code already has at hand. By our own count on seven long chats that added between 0.3 and 6 % to what they used.
 
 Questions or problems? [Open an issue](https://github.com/getprojectmap/project-map/issues).
 
@@ -125,7 +129,9 @@ Questions or problems? [Open an issue](https://github.com/getprojectmap/project-
 | `/map` is not known | Type `/reload-plugins`, or start Claude Code again |
 | A short message or one line instead of a panel | The window is narrow. Make it wider, or type `/map` |
 | The time left looks wrong | It is a guess. Tell Claude, and it can correct it |
-| The map stands at an old step | Claude is reminded by itself. The line under the step still says what it does now. To be quicker, write "update the map" |
+| The map stands at an old step | It puts itself right when Claude stops, and Claude is reminded while it works. The line under the step still says what it does now. To be quicker, write "update the map" |
+| Something you asked with `/btw` is not on the map | A side question is not part of the chat, so neither Claude nor the map sees it. Say it in the chat, or press `f` to fork it: the fork shows as a job in the background |
+| A step was ticked or added that should not be | Tell Claude, and it corrects the map. The panel only changes the state of a step or adds one: it never renames or removes any |
 
 Tested in the terminal on Windows with Claude Code 2.1.358. It has not been tried on a Mac, on Linux or in the desktop app yet. If it looks wrong there, please [open an issue](https://github.com/getprojectmap/project-map/issues) with a picture.
 
