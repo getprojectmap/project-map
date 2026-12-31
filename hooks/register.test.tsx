@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { carry, cells, headline, move, parse, pause, resume, rowsOf, span } from './board'
+import { carry, cells, headline, isEndless, move, parse, pause, resume, rowsOf, span } from './board'
 import { register } from './register'
 
 const MIN = 60_000, NOW = 1000 * MIN
@@ -525,6 +525,239 @@ test('a step nobody planned, or a move with no map, says what to do and changes 
 test('moving to a step of the next stage ends the one before', async () => {
   const b = move(parse(JSON.stringify({ title: 'x', stages: [{ name: 'A', steps: [{ name: 'a1', state: 'done' }, { name: 'a2', state: 'now' }] }, { name: 'B', minutes: 9, steps: [{ name: 'b1', state: 'next' }, { name: 'b2', state: 'next' }] }] }))!, 'b1', 'now', '', 4)!
   expect(b.stages.map(s => [s.state, s.min, ...s.steps.map(x => x.state)])).toEqual([['done', 0, 'done', 'done'], ['now', 4, 'now', 'next']])
+})
+
+const YES = { title: 'Voice app', stages: [
+  { name: 'Setup', minutes: 5, steps: [{ name: 'Install window', state: 'now' }, { name: 'Remove window', state: 'next' }, { name: 'Your yes', state: 'next' }] },
+  { name: 'Test', minutes: 10, steps: [{ name: 'One big test', state: 'next' }, { name: 'Install it', state: 'next' }] }] }
+const stateOfStep = (w: any, name: string) => JSON.parse(w.files['C:/chat/board.json']).stages.flatMap((s: any) => s.steps).find((x: any) => x.name === name)?.state
+
+test('the step that waited for the person is ticked once they have written and the work goes on; one that was skipped is named', async ($, on) => {
+  const w = await start($, on)
+  await show($, YES)
+  await show($, { step: 'Your yes', state: 'you', note: 'the picture is open' })
+  await say($, 'approve')
+  const moved = await show($, { step: 'One big test' }) as any
+  expect(stateOfStep(w, 'Your yes')).toBe('done')
+  expect(stateOfStep(w, 'One big test')).toBe('now')
+  expect(stateOfStep(w, 'Remove window')).toBe('next')
+  expect(moved.result).toMatch(/not ticked: Remove window\. /)
+  await show($, { step: 'Remove window', state: 'done' })
+  expect(JSON.parse(w.files['C:/chat/board.json']!).stages[0].state).toBe('done')
+  expect((await show($, { step: 'Install it' }) as any).result).toBe('Moved.')
+})
+
+test('without an answer it goes on waiting, and Claude is told that it does', async ($, on) => {
+  const w = await start($, on)
+  await show($, YES)
+  await show($, { step: 'Your yes', state: 'you' })
+  expect((await show($, { step: 'One big test' }) as any).result).toMatch(/not ticked: Remove window \| Your yes\./)
+  expect(stateOfStep(w, 'Your yes')).toBe('you')
+})
+
+test('an answer ticks nothing where something else runs, or where two steps wait', () => {
+  const b = (...states: string[]) => parse(JSON.stringify({ title: 'x', stages: [{ name: 'A', steps: states.map((state, i) => ({ name: `a${i}`, state })) }] }))!
+  const after = (m: any) => m.stages[0].steps.map((x: any) => x.state)
+  expect(after(move(b('you', 'now', 'next'), 'a2', 'now', '', undefined, true))).toEqual(['you', 'done', 'now'])
+  expect(after(move(b('you', 'you', 'next'), 'a2', 'now', '', undefined, true))).toEqual(['you', 'you', 'now'])
+  expect(after(move(b('done', 'you', 'next'), 'a2', 'now', '', undefined, true))).toEqual(['done', 'done', 'now'])
+})
+
+/** A pane drawn anew, asked for some words. */
+const shows = async ($: any, re: RegExp) => { const ui = await $.ui.mount(PANE()); const is = await has(ui, re); await ui.unmount(); return is }
+
+test('under the running step the panel shows what Claude does right now, without being told', async ($, on) => {
+  let end = () => {}
+  on('tool.call', () => new Promise(done => { end = () => done({ result: {} } as any) }))
+  on('classic.Stop', () => ({}))
+  const w = await start($, on, { status: 'busy' })
+  await show($, YES)
+  await w.clock.advance(2000)
+  expect(await shows($, /^Thinking$/)).toBe(true)
+  const call = $.tool.call({ tool: 'Bash', command: 'npm test', description: 'Run the tests' } as any)
+  await w.clock.advance(2000)
+  expect(await shows($, /^Run the tests$/)).toBe(true)
+  await w.clock.advance(3 * MIN)
+  expect(await shows($, /^Run the tests · 3 min$/)).toBe(true)
+  end()
+  await call
+  await w.clock.advance(2000)
+  expect(await shows($, /Run the tests/)).toBe(false)
+  expect(await shows($, /^Thinking/)).toBe(true)
+  // the turn ends while a build goes on in the background
+  await ($ as any).classic.Stop({ hook_event_name: 'Stop', stop_hook_active: false, background_tasks: [{ id: 'b', type: 'shell', status: 'running', description: 'Build the release' }] })
+  await ($ as any).session.state({ status: 'idle' })
+  await w.clock.advance(2000)
+  expect(await shows($, /^In the background: Build the release/)).toBe(true)
+  await ($ as any).classic.Stop({ hook_event_name: 'Stop', stop_hook_active: false, background_tasks: [] })
+  await w.clock.advance(2000)
+  expect(await shows($, /^Claude has stopped, your turn$/)).toBe(true)
+})
+
+test('a call that waits for the person says so, and a finished map says nothing below its steps', async ($, on) => {
+  let end = () => {}
+  on('tool.call', () => new Promise(done => { end = () => done({ result: {} } as any) }))
+  const w = await start($, on, { status: 'busy' })
+  await show($, YES)
+  const call = $.tool.call({ tool: 'Edit', file_path: 'a.ts' } as any).catch(() => undefined)
+  await w.clock.advance(2000)
+  expect(await shows($, /^Writing files$/)).toBe(true)
+  await ($ as any).session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await w.clock.advance(2000)
+  expect(await shows($, /^Waits for your answer$/)).toBe(true)
+  await show($, { title: 'Voice app', stages: [{ name: 'Setup', state: 'done' }] })
+  await w.clock.advance(2000)
+  expect(await shows($, /Waits for|Writing|Thinking|stopped/)).toBe(false)
+  end()
+  await call
+})
+
+const stop = ($: any, ...background_tasks: any[]) => $.classic.Stop({ hook_event_name: 'Stop', stop_hook_active: false, background_tasks })
+const RENDER = { id: 'r', type: 'shell', status: 'running', description: 'Render the film', command: 'node render.mjs' }
+const SERVER = { id: 's', type: 'shell', status: 'running', description: 'Start the site', command: 'npm run dev' }
+
+test('the clock goes on while a job runs in the background, and stops where only a server is left', async ($, on) => {
+  on('classic.Stop', () => ({}))
+  const w = await start($, on, { status: 'busy' })
+  await show($, YES)
+  await stop($, RENDER, SERVER)
+  await ($ as any).session.state({ status: 'idle' })
+  await w.clock.advance(4 * MIN)
+  expect(await shows($, /0 of 2 done · about 11 min left/)).toBe(true)
+  expect(await shows($, /^In the background: Render the film · 4 min$/)).toBe(true)
+  await stop($, SERVER)
+  await w.clock.advance(4000)
+  expect(await shows($, /0 of 2 done · waiting for you/)).toBe(true)
+  expect(await shows($, /^Claude has stopped, your turn$/)).toBe(true)
+})
+
+test('a window that opens over a running call: the top line and the line below say the same, that it is the person\'s turn', async ($, on) => {
+  let end = () => {}
+  on('tool.call', () => new Promise(done => { end = () => done({ result: {} } as any) }))
+  const w = await start($, on, { status: 'busy' })
+  await show($, YES)
+  const call = $.tool.call({ tool: 'Edit', file_path: 'a.ts' } as any).catch(() => undefined)
+  await ($ as any).session.state({ status: 'waiting', waitingFor: 'dialog open' })
+  await w.clock.advance(2000)
+  expect(await shows($, /waiting for you/)).toBe(true)
+  expect(await shows($, /^A window is open, your turn$/)).toBe(true)
+  await ($ as any).session.state({ status: 'busy' })
+  await w.clock.advance(2000)
+  expect(await shows($, /waiting for you/)).toBe(false)
+  expect(await shows($, /^Writing files/)).toBe(true)
+  end()
+  await call
+})
+
+test('a window the person opens beside a job in the background stops nothing', async ($, on) => {
+  on('classic.Stop', () => ({}))
+  const w = await start($, on, { status: 'busy' })
+  await show($, YES)
+  await stop($, RENDER)
+  await ($ as any).session.state({ status: 'waiting', waitingFor: 'dialog open' })
+  await w.clock.advance(4 * MIN)
+  expect(await shows($, /0 of 2 done · about 11 min left/)).toBe(true)
+  expect(await shows($, /^In the background: Render the film · 4 min$/)).toBe(true)
+})
+
+test('a job in the background that asks the person something waits for them', async ($, on) => {
+  on('classic.Stop', () => ({}))
+  const w = await start($, on, { status: 'busy' })
+  await show($, YES)
+  await stop($, { id: 'a', type: 'subagent', status: 'running', description: 'Look for faults' })
+  await w.clock.advance(2000)
+  expect(await shows($, /^In the background: Look for faults/)).toBe(true)
+  await ($ as any).session.state({ status: 'waiting', waitingFor: 'worker request' })
+  await w.clock.advance(4 * MIN)
+  expect(await shows($, /^Waits for your answer$/)).toBe(true)
+  expect(await shows($, /waiting for you/)).toBe(true)
+})
+
+test('the end of a job in the background is not the person\'s answer, but it does remind Claude of the map', async ($, on) => {
+  on('classic.Stop', () => ({}))
+  const w = await start($, on, { status: 'busy' }), ends = () => ($ as any).prompt.submit({ text: 'Render the film has finished', origin: { kind: 'task-notification' } })
+  await show($, YES)
+  await stop($, RENDER)
+  await ($ as any).session.state({ status: 'idle' })
+  await w.clock.advance(4 * MIN)
+  await ends()
+  expect(w.notes.pop()).toMatch(/still shows "Install window" as what runs now/)
+  await show($, { step: 'Your yes', state: 'you' })
+  await ends()
+  expect(w.notes.pop()).toBe('')
+  expect((await show($, { step: 'One big test' }) as any).result).toMatch(/not ticked: Remove window \| Your yes\./)
+  expect(stateOfStep(w, 'Your yes')).toBe('you')
+})
+
+test('a finished map is not saved again and again while the chat rests', async ($, on) => {
+  const w = await start($, on)
+  await show($, { title: 'Voice app', stages: [{ name: 'Setup', state: 'done' }] })
+  await ($ as any).session.state({ status: 'busy' })
+  await ($ as any).session.state({ status: 'idle' })
+  const was = w.files['C:/chat/board.json']
+  await w.clock.advance(5 * MIN)
+  expect(w.files['C:/chat/board.json']).toBe(was)
+})
+
+test('what never ends by itself is told from work', () => {
+  for (const c of ['npm run dev', 'cd site && npm start', 'pnpm dev --port 3001', 'npx vite', 'vite --host', 'npx serve .', 'python -m http.server 8000', 'node server.js', 'tsc --watch', 'tail -f app.log', 'docker compose up']) expect([c, isEndless(c)]).toEqual([c, true])
+  for (const c of [undefined, '', 'npm test', 'npm run build', 'vite build', 'cd C:/dev/server && npm run build', 'node render.mjs film.html', 'pytest tests/test_server.py', 'cargo build --release', 'git push origin dev']) expect([c, isEndless(c)]).toEqual([c, false])
+})
+
+const calls = async ($: any) => ((await $.tool.call({ tool: 'Bash', command: 'ls' })) as any).context?.join() ?? ''
+
+test('after eight minutes of work without a move Claude is reminded beside a tool\'s answer, once', async ($, on) => {
+  on('tool.call', () => ({ result: {} }) as any)
+  const w = await start($, on, { status: 'busy' }), call = () => calls($)
+  await show($, YES)
+  await w.clock.advance(7 * MIN)
+  expect(await call()).toBe('')
+  await w.clock.advance(2 * MIN)
+  expect(await call()).toMatch(/still shows "Install window" as what runs now/)
+  expect(await call()).toBe('')
+  await w.clock.advance(5 * MIN)
+  await show($, { step: 'Remove window' })
+  await w.clock.advance(5 * MIN)
+  expect(await call()).toBe('')
+})
+
+test('no reminder without a map', async ($, on) => {
+  on('tool.call', () => ({ result: {} }) as any)
+  const w = await start($, on, { status: 'busy' })
+  await w.clock.advance(9 * MIN)
+  expect(await calls($)).toBe('')
+})
+
+test('the time Claude waits does not count for the reminder', async ($, on) => {
+  on('tool.call', () => ({ result: {} }) as any)
+  const w = await start($, on, { status: 'busy' })
+  await show($, YES)
+  await ($ as any).session.state({ status: 'idle' })
+  await w.clock.advance(9 * MIN)
+  await ($ as any).session.state({ status: 'busy' })
+  expect(await calls($)).toBe('')
+})
+
+test('no reminder where the person closed the panel', async ($, on) => {
+  on('tool.call', () => ({ result: {} }) as any)
+  const w = await start($, on, { status: 'busy' })
+  await show($, YES)
+  await $.command.run({ command: 'map', args: '' } as any)
+  await w.clock.advance(9 * MIN)
+  expect(await calls($)).toBe('')
+})
+
+test('the next message brings the reminder too, when the map stood still before it', async ($, on) => {
+  const w = await start($, on, { status: 'busy' })
+  await show($, YES)
+  await say($, 'go on')
+  expect(w.notes.pop()).toBe('')
+  await w.clock.advance(2 * MIN)
+  await say($, 'and now?')
+  expect(w.notes.pop()).toMatch(/still shows "Install window"/)
+  await show($, { step: 'Your yes', state: 'you' })
+  await say($, 'approve')
+  expect(w.notes.pop()).toMatch(/still shows "Your yes" as waiting for the person/)
 })
 
 test('while a script still moves the map, waiting does not stop the clock', async ($, on) => {

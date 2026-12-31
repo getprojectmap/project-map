@@ -24,11 +24,13 @@ export type Board = {
   /** The call of Claude's that last moved it: it stands in the conversation, so a chat that goes on under another id finds its map. */
   call?: string
 }
+/** What Claude does at this moment, as the map sees it by itself: the words, since when in ms (0: no time beside it), and whose turn it is. */
+export type Live = { text: string; since: number; state: 'now' | 'you' }
 /** What an empty map says: that it waits for work, or that it takes in a chat that is under way. */
 export type Hint = 'new' | 'talk'
 
 declare module 'claude-code' {
   interface PluginState {
-    'project-map': { tree: Board | null; minute: number; open: Record<string, boolean>; closed: boolean; hint: Hint; told: boolean }
+    'project-map': { tree: Board | null; live: Live | null; minute: number; open: Record<string, boolean>; closed: boolean; hint: Hint; told: boolean }
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "project-map",
   "displayName": "Project Map",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "A live map of your project beside the chat: what Claude is doing now, what is next, how long is left, how it all works and what it is built with.",
   "author": { "name": "Utkarsh Tiwari", "url": "https://github.com/utkarshalpha" },
   "homepage": "https://getprojectmap.github.io/",

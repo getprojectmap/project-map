@@ -1,10 +1,12 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Board, Hint, State } from '../types'
-import { carry, cells, chatOf, headline, isFresh, isNewWork, MARK, minutesLeft, move, newest, parse, pause, resume, rowsOf, shortLine, toBoard, write } from './board'
+import type { Board, Hint, Live, State, Step } from '../types'
+import { carry, cells, chatOf, doing, headline, isEndless, isFresh, isNewWork, leftOpen, MARK, minutesLeft, move, newest, parse, pause, resume, rowsOf, shortLine, stands, toBoard, write } from './board'
 
 const board = atom({ plugin: 'project-map', key: 'tree' } as const, null)
+// what Claude does at this moment. It is seen, not told: the line moves also when Claude forgets the map
+const live = atom({ plugin: 'project-map', key: 'live' } as const, null as Live | null)
 const minute = atom({ plugin: 'project-map', key: 'minute' } as const, 0)
 const open = atom({ plugin: 'project-map', key: 'open' } as const, {})
 // closed by the person: it stays closed for this work, in this chat
@@ -58,6 +60,14 @@ A long background script can move the map too: it edits the JSON file this tool 
     },
   },
 } as const
+
+/** So long may Claude work without moving the map, then it is reminded. */
+const QUIET = 8 * 60_000
+/** Goes to Claude beside a tool's answer or the person's next message, where the work went on and the map stood still. */
+const old = (x: Step) => `The Project map still shows "${x.name}" as ${x.state === 'you' ? 'waiting for the person. If they have settled it' : 'what runs now. If that is no longer true'}, move the map now: call mcp__project-map__show with the step that runs, or end the last one with state "done".`
+
+/** Whether a message is the person's own. The end of a job in the background, a schedule and another chat write here too. */
+const isPersons = (from?: { kind: string; asUser?: boolean }) => !from || ['composer', 'bridge', 'sdk', 'slack-ping'].includes(from.kind) || from.asUser === true
 
 const MONTH = 30 * 24 * 60 * 60_000
 
@@ -120,7 +130,7 @@ export const register: Register = on => {
   // the file as it was last read or written, and the map as this module last left it
   let seen = '', last = '', path = '', chat: string | undefined, said: string | undefined
   // what the session does, and when a script last moved the map: a render in the background is work too
-  let isWaiting = false, movedAt = 0
+  let isWaiting = false, isAsked = false, isCovered = false, movedAt = 0
   // whether this chat was told where the map is, in a window too narrow for it
   let isTold = false
   // one hand on the map at a time: a look that began before a step moved would put the old step back
@@ -131,7 +141,26 @@ export const register: Register = on => {
     return mine
   }
   let look = async () => {}
+  // the calls of Claude's that run now, by id; since when nothing runs; and, between two turns, the job the last one left running
+  const running = new Map<string, { text: string; since: number }>()
+  let free = 0, behind = ''
+  // the clock at the last look, so that a call of Claude's never waits for the map; the work since the map moved; the line as drawn
+  let tick = 0, worked = 0, drawn = ''
+  // whether the person has written since the map moved
+  let hasAnswer = false
+  const lineNow = (): Live => {
+    const call = [...running.values()].pop()
+    if (isAsked) return { text: 'Waits for your answer', since: 0, state: 'you' }
+    if (behind) return { text: `In the background: ${behind}`, since: free, state: 'now' }
+    // a window in front may be a question of the engine's own: a call that seems to run may wait behind it
+    if (isWaiting) return { text: isCovered ? 'A window is open, your turn' : 'Claude has stopped, your turn', since: 0, state: 'you' }
+    return call ? { ...call, state: 'now' } : { text: 'Thinking', since: free, state: 'now' }
+  }
   const SCRIPT = 180_000
+  /** Whether it is the person's turn: not while Claude works, nor while a job it left behind runs for the step under way. */
+  const isStill = (b: Board | null) => isAsked || (isWaiting && !(behind && b && stands(b)?.state === 'now'))
+  /** The clock stands still in the person's turn, except while a script moves the map. A map it does not change is the same one, and not saved again. */
+  const timed = (b: Board, now: number) => (!isStill(b) ? resume(b, now) : now - movedAt > SCRIPT ? pause(b, now) : b)
 
   on('session.start', async ($, e, next) => {
     await $.tool.register(TOOL)
@@ -175,7 +204,7 @@ export const register: Register = on => {
         const from = parse(raw), b = from && resume(from, now)
         // a file caught half written is read again on the next look
         if (b) {
-          if (held) movedAt = now
+          if (held) { movedAt = now; worked = 0 }
           // a script that corrected the minutes moves the clock too
           const until = held && minutesLeft(b) !== minutesLeft(held) ? now + minutesLeft(b) * 60_000 : b.until
           const moved = { ...b, until, at: now }
@@ -193,8 +222,13 @@ export const register: Register = on => {
         seen = last = await keep($, path, id, held)
       }
 
-      const b = await read($, board)
-      if (b && isWaiting && !b.rest && now - movedAt > SCRIPT) seen = last = await keep($, path, id, pause(b, now))
+      if (isNewChat) { running.clear(); behind = ''; worked = 0; hasAnswer = false }
+      const was = await read($, board), b = was && timed(was, now)
+      if (b !== was) seen = last = await keep($, path, id, b)
+      if (!isNewChat && !isStill(b)) worked += now - tick
+      tick = now
+      const seenNow = b && stands(b) ? lineNow() : null
+      if (JSON.stringify(seenNow) !== drawn) { drawn = JSON.stringify(seenNow); await update($, live, () => seenNow) }
       const m = Math.floor(now / 60_000)
       if (m !== (await read($, minute))) await update($, minute, () => m)
 
@@ -217,9 +251,14 @@ export const register: Register = on => {
   // the clock runs while Claude works and stands still while it waits for the person
   on('session.state', async ($, e, next) => {
     isWaiting = e.status !== 'busy'
+    // a window the person opened by themselves asks nothing of them, but it cannot be told from one of the engine's
+    isCovered = e.status === 'waiting' && e.waitingFor === 'dialog open'
+    isAsked = e.status === 'waiting' && !isCovered
+    if (e.status === 'idle') running.clear()
+    if (!running.size) free = tick
     await alone(async () => {
-      const b = await read($, board), now = await $.clock.now()
-      if (b && chat !== undefined && (isWaiting ? !b.rest && now - movedAt > SCRIPT : b.rest)) seen = last = await keep($, path, chat, isWaiting ? pause(b, now) : resume(b, now))
+      const b = await read($, board), now = await $.clock.now(), to = b && timed(b, now)
+      if (to !== b && chat !== undefined) seen = last = await keep($, path, chat, to)
     })
     return next(e)
   })
@@ -228,13 +267,46 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     // a slash command, or a text of the engine's own, is not that message
     if (e.command || e.isMeta) return next(e)
-    const isWanted = (await read($, hint)) === 'talk' && !(await read($, board)) && !(await read($, closed)) && (await $.session.surfaces()).length > 0
-    const done = await next(isWanted ? { ...e, context: [...(e.context ?? []), NOTE] } : e)
-    if (done.drop === undefined && (isWanted || (await read($, hint)) === 'new')) {
+    const b = await read($, board), at = b && stands(b), isClosed = await read($, closed), isPerson = isPersons(e.origin)
+    const isWanted = isPerson && (await read($, hint)) === 'talk' && !b && !isClosed && (await $.session.surfaces()).length > 0
+    // their words may settle the step that waited for them; what ran before may be over, also when a job in the background says so
+    const isOld = Boolean(at) && !isClosed && (at!.state === 'you' ? isPerson : worked > 60_000)
+    if (isPerson) hasAnswer = true
+    if (isOld) worked = 0
+    const note = isWanted ? NOTE : isOld ? old(at!) : ''
+    const done = await next(note ? { ...e, context: [...(e.context ?? []), note] } : e)
+    if (done.drop === undefined && isPerson && (isWanted || (await read($, hint)) === 'new')) {
       if (isWanted) await update($, hint, () => 'new' as const)
       if (!(await read($, told))) await update($, told, () => true, { lasts: 'transcript' })
     }
     return done
+  })
+
+  // every call Claude starts passes here, untouched. An agent's calls are its own: the line shows that the agent runs
+  on('tool.call', async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
+    behind = ''
+    if (e.tool === SHOW) return next(e)
+    running.set(e.tool_use_id, { text: doing(e.tool, (e as { description?: unknown }).description), since: tick })
+    const ran = await next(e).finally(() => {
+      running.delete(e.tool_use_id)
+      if (!running.size) free = tick
+    })
+    if (worked < QUIET || ran.deny !== undefined || ran.isError) return ran
+    const b = await read($, board), at = b && stands(b)
+    if (!at || (await read($, closed))) return ran
+    worked = 0
+    return { ...ran, context: [...(ran.context ?? []), old(at)] }
+  })
+
+  // the turn is over, but what Claude left running in the background is still work, until the next turn says otherwise
+  on('classic.Stop', async ($, e, next) => {
+    behind = e.background_tasks?.filter(t => !isEndless(t.command)).map(t => doing('', t.description)).pop() ?? ''
+    return next(e)
+  })
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) { behind = ''; free = tick }
+    return next(e)
   })
 
   on('tool.run', { tool: SHOW }, async ($, e) => {
@@ -249,17 +321,21 @@ export const register: Register = on => {
       if (!e.stages) {
         if (!e.step) return { result: 'Send stages to start a map, or step to move one.' }
         if (!prev) return { result: 'There is no map yet: send title and stages first.' }
-        b = move(prev, String(e.step), (e.state ?? 'now') as State, String(e.note ?? ''), e.minutes as number | undefined)
+        b = move(prev, String(e.step), (e.state ?? 'now') as State, String(e.note ?? ''), e.minutes as number | undefined, hasAnswer)
         if (!b) return { result: `No step has that name. The steps: ${prev.stages.flatMap(s => (s.steps.length ? s.steps : [s]).map(x => x.name)).join(' | ')}` }
       } else b = toBoard({ ...e, title: e.title || prev?.title })
       const next: Board | null = b && { ...carry(isFresh(prev, b) ? null : prev, b, now), rest: 0, call: e.tool_use_id }
       // a plain step keeps the clock it had; a new plan, new minutes or a finished stage sets it
       if (next) next.until = prev?.until && !e.stages && !e.minutes && minutesLeft(next) === minutesLeft(prev) ? prev.until : minutesLeft(next) ? now + minutesLeft(next) * 60_000 : 0
       seen = last = await keep($, path, chat ?? '', next)
+      worked = 0
+      hasAnswer = false
       if (!next) return { result: 'The map is empty again.' }
+      const open = e.stages ? [] : leftOpen(next, String(e.step))
       // closed by the person, it stays closed for that work: other work opens it again
       if (e.stages && isNewWork(prev, next)) await update($, closed, () => false)
       if (!(await read($, closed)) && !(await paneOf($))) void $.ui.open(PANE)
+      if (open.length) return { result: `Moved. These come before it and are not ticked: ${open.join(' | ')}. End each one that is finished with state "done".` }
       return { result: !e.stages ? 'Moved.' : path ? `The map is up. Its file: ${path}` : 'The map is up.' }
     })
   })
@@ -286,6 +362,7 @@ export const register: Register = on => {
     const { Box, Button, Progress, Text } = $.ui.resolve(e)
     const b = await read($, board)
     const now = (await read($, minute)) * 60_000
+    const line = await read($, live)
     const isOpen = await read($, open)
     const isText = e.surface === 'terminal'
     const room = Math.max(20, isText ? Math.min(WIDEST, e.props.bodyColumns - 2) : e.props.bodyColumns - 2)
@@ -307,12 +384,19 @@ export const register: Register = on => {
     const flip = (key: string, was: boolean) => () => update($, open, o => ({ ...o, [key]: !was }))
     const { part, text } = headline(b, now)
     const fill = Math.round(part * room)
-    const rows = rowsOf(b, isOpen, now)
+    const rows = rowsOf(b, isOpen, now, line)
     const flow = b.flow ?? [], arch = b.arch ?? [], stack = b.stack ?? []
     const partW = Math.min(18, Math.max(0, ...stack.map(p => p.part.length))) + 2
 
     const row = (r: (typeof rows)[number]) => {
       const isDone = r.state === 'done'
+      // one line whatever it says, so that the list below it never jumps
+      if (r.isLive) return (
+        <Box flexDirection="row">
+          <Box width={7} flexShrink={0}><Text> </Text></Box>
+          <Box flexShrink={1}><Text color={COLOR[r.state]} wrap="truncate">{r.note}</Text></Box>
+        </Box>
+      )
       if (r.isStep) return (
         <Box flexDirection="row">
           <Box width={5} flexShrink={0}><Text dimColor>{r.isFirst ? '  ⎿' : ' '}</Text></Box>

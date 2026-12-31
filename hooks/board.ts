@@ -1,4 +1,4 @@
-import type { Board, Part, Stage, State, Step, Times } from '../types'
+import type { Board, Live, Part, Stage, State, Step, Times } from '../types'
 
 const STATES: readonly State[] = ['done', 'now', 'next', 'you']
 const text = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '')
@@ -102,13 +102,28 @@ export const resume = (b: Board, now: number): Board => {
   return { ...b, rest: 0, until: b.until ? b.until + gap : 0, times }
 }
 
-/** One step moves and the rest of the plan stays: what ran before it is done. Null when no step has that name. */
-export const move = (b: Board, name: string, to: State, note: string, minutes?: number): Board | null => {
+/** Every step in the order of the plan; a stage without steps counts as one. */
+const inOrder = (b: Board): Step[] => b.stages.flatMap(s => (s.steps.length ? s.steps : [s]))
+
+/** Where the work stands: at the step that runs, or else at the one that waits for the person. */
+export const stands = (b: Board): Step | undefined => inOrder(b).find(x => x.state === 'now') ?? inOrder(b).find(x => x.state === 'you')
+
+/** The steps before this one that nobody ticked off. The map does not tick them by itself: they may really be open. */
+export const leftOpen = (b: Board, name: string): string[] => {
+  const all = inOrder(b)
+  return all.slice(0, Math.max(0, all.findIndex(x => same(x.name, name)))).filter(x => x.state !== 'done').map(x => x.name)
+}
+
+/** One step moves and the rest of the plan stays: what ran before it is done. So is the step the work stood still at
+ *  to wait for the person, once they have answered. Null when no step has that name. */
+export const move = (b: Board, name: string, to: State, note: string, minutes?: number, hasAnswer = false): Board | null => {
   const inStage = b.stages.findIndex(s => s.steps.some(x => same(x.name, name)))
   const at = inStage >= 0 ? inStage : b.stages.findIndex(s => same(s.name, name))
   if (at < 0) return null
   const goesOn = to === 'now' || to === 'you'
-  const tick = (x: Step): Step => (goesOn && x.state === 'now' ? { ...x, state: 'done' } : x)
+  // where something else runs, or two steps wait, the answer may have been about anything
+  const isSettled = hasAnswer && !inOrder(b).some(x => x.state === 'now') && inOrder(b).filter(x => x.state === 'you').length === 1
+  const tick = (x: Step): Step => (goesOn && (x.state === 'now' || (isSettled && x.state === 'you')) ? { ...x, state: 'done' } : x)
   return {
     ...b,
     stages: b.stages.map((s, i) => {
@@ -118,6 +133,19 @@ export const move = (b: Board, name: string, to: State, note: string, minutes?: 
     }),
   }
 }
+
+/** What a call of Claude's does, in plain words: its own description where it has one. */
+export const doing = (tool: string, description: unknown): string => {
+  if (text(description)) return text(description)
+  if (/^(Edit|Write|NotebookEdit)$/.test(tool)) return 'Writing files'
+  if (/^(Read|Glob|Grep|LSP)$/.test(tool)) return 'Reading files'
+  if (/^Web/.test(tool)) return 'Looking on the web'
+  return 'Working'
+}
+
+/** A server or a watcher runs until somebody stops it: that is no work under way. */
+export const isEndless = (command = ''): boolean =>
+  /\b(run|npm|pnpm|yarn|bun|npx|next|vite|astro|nuxt|ng|hugo|jekyll|webpack) (dev|start|serve|server|preview|watch)\b|\bserver\.(js|ts|mjs|cjs|py)\b|\bvite\s*(--|$)|--watch\b|\bphp -S\b|\b(http\.server|live-server|nodemon|uvicorn|gunicorn|flask run|rails s|compose up|tail -f)\b/.test(command)
 
 /** Claude Code's own task marks, in the shapes a terminal font holds: its tick is drawn as a purple emoji where the font lacks it. */
 export const MARK: Record<State, string> = { done: '✓', now: '■', next: '□', you: '■' }
@@ -170,20 +198,25 @@ const sideOf = (b: Board, s: Stage, now: number): string => {
   return [s.pct ? `${Math.round(s.pct)}%` : '', s.min && left > 0 ? `${span(left)} left` : ''].filter(Boolean).join(' · ')
 }
 
-export type Row = { key: string; state: State; name: string; side: string; note: string; isStep: boolean; isFirst: boolean; stage?: string }
+export type Row = { key: string; state: State; name: string; side: string; note: string; isStep: boolean; isFirst: boolean; isLive?: boolean; stage?: string }
 
-/** The list as plain rows: a stage, and under an open one its steps. What runs, or waits for the person, is open until they close it. */
-export const rowsOf = (b: Board, open: Record<string, boolean>, now: number): Row[] =>
-  b.stages.flatMap(s => {
+/** The list as plain rows: a stage, and under an open one its steps. What runs, or waits for the person, is open until they close it.
+ *  Under the step where the work stands: what Claude does right now. */
+export const rowsOf = (b: Board, open: Record<string, boolean>, now: number, live: Live | null = null): Row[] => {
+  const at = live && stands(b)
+  const min = live?.since ? Math.round((now - live.since) / MIN) : 0
+  const under = (x: Step): Row[] => (live && x === at ? [{ key: 'live', state: live.state, name: '', side: '', note: `${live.text}${min > 0 ? ` · ${span(min)}` : ''}`, isStep: true, isFirst: false, isLive: true }] : [])
+  return b.stages.flatMap(s => {
     const isLive = s.state === 'now' || s.state === 'you'
     const isOpen = open[s.name] ?? isLive
     const running = s.steps.find(x => x.state === 'now')
     const stage: Row = { key: `stage:${s.name}`, state: s.state, name: s.name, side: sideOf(b, s, now), note: '', isStep: false, isFirst: false, ...(s.steps.length ? { stage: s.name } : {}) }
     if (!isOpen) return [stage]
     // a live stage with no steps still says what is going on
-    if (!s.steps.length) return s.note ? [stage, { key: `note:${s.name}`, state: s.state, name: '', side: '', note: s.note, isStep: true, isFirst: true }] : [stage]
-    return [stage, ...s.steps.map((x, i) => ({ key: `step:${s.name}:${x.name}`, state: x.state, name: x.name, side: '', note: x.note || (x === running ? s.note : ''), isStep: true, isFirst: i === 0 }))]
+    if (!s.steps.length) return [stage, ...(s.note ? [{ key: `note:${s.name}`, state: s.state, name: '', side: '', note: s.note, isStep: true, isFirst: true }] : []), ...under(s)]
+    return [stage, ...s.steps.flatMap((x, i) => [{ key: `step:${s.name}:${x.name}`, state: x.state, name: x.name, side: '', note: x.note || (x === running ? s.note : ''), isStep: true, isFirst: i === 0 }, ...under(x)])]
   })
+}
 
 /** One line for a window too narrow for the panel. */
 export const shortLine = (b: Board): string => {

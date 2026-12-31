@@ -16,7 +16,7 @@
 
 When Claude builds something for you, the chat fills with hundreds of lines and you lose track of where it is. Project Map adds a small panel beside the chat that answers four questions in one look:
 
-- **What is happening now?** The stage and the step Claude is working on.
+- **What is happening now?** The stage and the step Claude is working on, and under it what Claude does this minute.
 - **What comes next?** The whole plan, with finished steps ticked off.
 - **How long is left?** A clock that counts down, and shows how long each stage took.
 - **How does it all fit together?** The life cycle, a drawing of the parts, and what each part is built with.
@@ -86,15 +86,18 @@ Some numbers are measured and some are guesses:
 | `took 9 min` | **Measured.** A clock runs from the start of the stage to its end |
 | `about 19 min left` | **A guess.** Claude's estimate for each open stage, added up and counted down |
 | `3 of 5 done` | **Reported.** A stage is done when Claude says it is done |
+| `Run the tests · 3 min` | **Seen.** The line under the running step. The panel sees by itself what Claude does, so the line is right even when Claude forgets the map |
 | The bar | **Worked out.** Every stage counts the same, and a running stage counts its finished steps |
 
-The clock stops while Claude waits for you, so your lunch break is not counted. The panel shows how far the plan is. It does not check whether the work is good.
+The clock stops while Claude waits for you, so your lunch break is not counted. It goes on while a job that Claude started runs in the background, such as a long build. The panel shows how far the plan is. It does not check whether the work is good.
 
 ## Privacy and cost
 
 - The plugin makes no internet calls and never touches your project's files. The map stays on your computer: in the chat's own history, in the plugin's own data, where a copy is thrown away after a month without use, and as a small file in the chat's temporary folder, if there is one.
 - It gives Claude one tool, which draws the map, with a note on when to use it. It adds the `/map` command and starts no other programs.
 - When it joins a chat that is already under way, it adds one short note for Claude to your next message, once: put the work of this chat on the map, if there is any. You do not see the note in the chat.
+- When Claude has worked for eight minutes without moving the map, or when your message or the end of a background job may have settled the step on it, the plugin adds one line for Claude: move the map if that step is over. You do not see that line in the chat either.
+- To show what Claude does this minute, it reads the short description that Claude gives each of its actions, such as "Run the tests". It shows it, and does not keep it.
 - It uses a little of your Claude plan: a few hundred characters for the first plan, then about ten words for each step.
 
 Questions or problems? [Open an issue](https://github.com/getprojectmap/project-map/issues).
@@ -122,6 +125,7 @@ Questions or problems? [Open an issue](https://github.com/getprojectmap/project-
 | `/map` is not known | Type `/reload-plugins`, or start Claude Code again |
 | A short message or one line instead of a panel | The window is narrow. Make it wider, or type `/map` |
 | The time left looks wrong | It is a guess. Tell Claude, and it can correct it |
+| The map stands at an old step | Claude is reminded by itself. The line under the step still says what it does now. To be quicker, write "update the map" |
 
 Tested in the terminal on Windows with Claude Code 2.1.358. It has not been tried on a Mac, on Linux or in the desktop app yet. If it looks wrong there, please [open an issue](https://github.com/getprojectmap/project-map/issues) with a picture.
 
